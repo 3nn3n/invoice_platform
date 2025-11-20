@@ -1,55 +1,148 @@
-import {
-  Blockhash,
-  createSolanaClient,
-  createTransaction,
-  Instruction,
-  KeyPairSigner,
-  signTransactionMessageWithSigners,
-} from 'gill'
-import { getGreetInstruction } from '../src'
-// @ts-ignore error TS2307 suggest setting `moduleResolution` but this is already configured
-import { loadKeypairSignerFromFile } from 'gill/node'
+import * as anchor from "@coral-xyz/anchor";
+import { Program } from "@coral-xyz/anchor";
+import {Invoice}  from "../target/types/invoice";
+import { describe, it, expect, vi } from "vitest";
 
-const { rpc, sendAndConfirmTransaction } = createSolanaClient({ urlOrMoniker: process.env.ANCHOR_PROVIDER_URL! })
-describe('invoice', () => {
-  let payer: KeyPairSigner
+vi.setConfig({ testTimeout: 60000 });
 
-  beforeAll(async () => {
-    payer = await loadKeypairSignerFromFile(process.env.ANCHOR_WALLET!)
-  })
 
-  it('should run the program and print "GM!" to the transaction log', async () => {
-    // ARRANGE
-    expect.assertions(1)
-    const ix = getGreetInstruction()
 
-    // ACT
-    const sx = await sendAndConfirm({ ix, payer })
+describe("invoice", () => {
+  const provider = anchor.AnchorProvider.env();
+  anchor.setProvider(provider);
+  const wallet = provider.wallet as anchor.Wallet;
 
-    // ASSERT
-    expect(sx).toBeDefined()
-    console.log('Transaction signature:', sx)
-  })
-})
+  const program = anchor.workspace.Invoice as Program<Invoice>;
 
-// Helper function to keep the tests DRY
-let latestBlockhash: Awaited<ReturnType<typeof getLatestBlockhash>> | undefined
-async function getLatestBlockhash(): Promise<Readonly<{ blockhash: Blockhash; lastValidBlockHeight: bigint }>> {
-  if (latestBlockhash) {
-    return latestBlockhash
-  }
-  return await rpc
-    .getLatestBlockhash()
-    .send()
-    .then(({ value }) => value)
-}
-async function sendAndConfirm({ ix, payer }: { ix: Instruction; payer: KeyPairSigner }) {
-  const tx = createTransaction({
-    feePayer: payer,
-    instructions: [ix],
-    version: 'legacy',
-    latestBlockhash: await getLatestBlockhash(),
-  })
-  const signedTransaction = await signTransactionMessageWithSigners(tx)
-  return await sendAndConfirmTransaction(signedTransaction)
-}
+  it("create invoice", async () => {
+    const createInvoiceIx = await program.methods
+      .createInvoice(
+        new anchor.BN(18), // invoiceId
+        new anchor.BN(10000), // amount
+        wallet.publicKey, // payee
+        new anchor.BN(Date.now() + 7 * 24 * 60 * 60 * 1000) // dueDate
+      ).instruction();
+
+      const blockhashContext = await provider.connection.getLatestBlockhash();
+
+      const transaction = new anchor.web3.Transaction({
+        feePayer: provider.wallet.publicKey,
+        blockhash: blockhashContext.blockhash,
+        lastValidBlockHeight: blockhashContext.lastValidBlockHeight,
+      })
+      .add(createInvoiceIx);
+
+      console.log("Transaction: ", transaction);
+      console.log("Wallet Payer: ", wallet.payer.publicKey.toBase58());
+      const signature = await anchor.web3.sendAndConfirmTransaction(
+        provider.connection,
+        transaction,
+        [wallet.payer],
+      );
+      console.log("Signature:", signature);
+
+      for (let i = 1; i <= 18; i++) {
+
+      const [invoicePda] = await anchor.web3.PublicKey.findProgramAddress(
+        [
+          Buffer.from("invoice"),
+          wallet.publicKey.toBuffer(),
+          new anchor.BN(i).toArrayLike(Buffer, "le", 8),
+        ],
+        program.programId
+      );
+
+      const invoiceAccount = await program.account.invoice.fetch(invoicePda);
+      console.log("Invoice Account: ", invoiceAccount);
+
+      expect(invoiceAccount.invoiceId.toNumber()).to.equal(i);
+    }
+  });
+
+  it("pay invoice", async () => {
+    const invoiceIdToPay = 17;
+
+    const payInvoiceIx = await program.methods
+      .payInvoice(
+        new anchor.BN(invoiceIdToPay)
+      ).accounts({
+        payer: wallet.publicKey,
+        payee: wallet.publicKey,
+      })
+      .instruction();
+
+      const blockhashContext = await provider.connection.getLatestBlockhash();
+      
+      const transaction = new anchor.web3.Transaction({
+        feePayer: provider.wallet.publicKey,
+        blockhash: blockhashContext.blockhash,
+        lastValidBlockHeight: blockhashContext.lastValidBlockHeight,
+      })
+      .add(payInvoiceIx);
+
+      const signature = await anchor.web3.sendAndConfirmTransaction(
+        provider.connection,
+        transaction,
+        [wallet.payer],
+      );
+      console.log("Signature of transaction:", signature);
+
+      for (let i = 1; i <= 18; i++) {
+
+      const [invoicePda] = await anchor.web3.PublicKey.findProgramAddress(
+        [
+          Buffer.from("invoice"),
+          wallet.publicKey.toBuffer(),
+          new anchor.BN(i).toArrayLike(Buffer, "le", 8),
+        ],
+        program.programId
+      );
+
+      const invoiceAccount = await program.account.invoice.fetch(invoicePda);
+      console.log("Invoice Account: ", invoiceAccount);
+    }
+  });
+
+  it("cancel invoice", async () => {
+    const invoiceIdToCancel = 12;
+
+    const cancelInvoiceIx = await program.methods
+      .cancelInvoice(
+        new anchor.BN(invoiceIdToCancel)
+      ).instruction();
+
+      const blockhashContext = await provider.connection.getLatestBlockhash();
+      
+      const transaction = new anchor.web3.Transaction({
+        feePayer: provider.wallet.publicKey,
+        blockhash: blockhashContext.blockhash,
+        lastValidBlockHeight: blockhashContext.lastValidBlockHeight,
+      })
+      .add(cancelInvoiceIx);
+
+      const signature = await anchor.web3.sendAndConfirmTransaction(
+        provider.connection,
+        transaction,
+        [wallet.payer],
+      );
+      console.log("Signature of transaction:", signature);
+
+      for (let i = 1; i <= 14; i++) {
+
+      const [invoicePda] = await anchor.web3.PublicKey.findProgramAddress(
+        [
+          Buffer.from("invoice"),
+          wallet.publicKey.toBuffer(),
+          new anchor.BN(i).toArrayLike(Buffer, "le", 8),
+        ],
+        program.programId
+      );
+
+      const invoiceAccount = await program.account.invoice.fetch(invoicePda);
+      console.log("Invoice Account: ", invoiceAccount);
+    }
+
+  });
+});
+
+
