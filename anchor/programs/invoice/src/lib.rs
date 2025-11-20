@@ -1,9 +1,20 @@
 use anchor_lang::prelude::*;
+use anchor_spl::{
+    associated_token::AssociatedToken,
+    token::{Mint, TokenAccount, Token, MintTo, mint_to, Transfer, Burn, burn}
+};
+
+
+
 
 declare_id!("3NP5K5bDEL8T2fkCczbZW8SM1CAK5pFMEF4AUBeM567d");
 
 #[program]
 pub mod invoice {
+
+
+
+
     use super::*;
 
     pub fn create_invoice(ctx: Context<CreateInvoice>, 
@@ -19,6 +30,19 @@ pub mod invoice {
     invoice_account.due_date = due_date;
     invoice_account.status = InvoiceStatus::Unpaid; // pending  
     invoice_account.bump = ctx.bumps.invoice;
+
+    msg!("Invoice {} created for amount {} lamports", invoice_id, amount);
+
+    let cpi_context = CpiContext::new(
+        ctx.accounts.token_program.to_account_info(),
+        MintTo {
+            mint: ctx.accounts.mint.to_account_info(),
+            to: ctx.accounts.payer_token_account.to_account_info(),
+            authority: ctx.accounts.payer.to_account_info(),
+        },
+    );
+
+    mint_to(cpi_context, 1)?;
 
         Ok(())
     }
@@ -52,6 +76,17 @@ pub mod invoice {
             &account_infos,
         )?;
 
+        let cpi_accnts = Transfer {
+            from: ctx.accounts.payer_token_account.to_account_info(),
+            to: ctx.accounts.invoice_token_account.to_account_info(),
+            authority: ctx.accounts.payer.to_account_info(),
+        };
+
+        let cpi_program = ctx.accounts.token_program.to_account_info();
+        let cpi_ctx = CpiContext::new(cpi_program, cpi_accnts);
+
+        anchor_spl::token::transfer(cpi_ctx, 1)?;
+
         invoice.status = InvoiceStatus::Paid; // paid
 
         msg!("Invoice {} paid {} lamports", invoice_id, transfer_amount);
@@ -65,10 +100,19 @@ pub mod invoice {
         require!(invoice.status != InvoiceStatus::Paid, CustomError::InvoiceAlreadyPaid);
         require!(invoice.status != InvoiceStatus::Cancelled, CustomError::InvoiceAlreadyCancelled);
 
+        let cpi_accnts = Burn {
+            mint: ctx.accounts.mint.to_account_info(),
+            from: ctx.accounts.invoice_token_account.to_account_info(),
+            authority: ctx.accounts.payer.to_account_info(),
+        };
+
+        let cpi_program = ctx.accounts.token_program.to_account_info();
+        let cpi_ctx = CpiContext::new(cpi_program, cpi_accnts);
+
+        burn(cpi_ctx, 1)?;
+
         invoice.status = InvoiceStatus::Cancelled; // cancelled
-        
-
-
+        msg!("Invoice {} has been cancelled", invoice_id);
         Ok(())
     }
 
@@ -87,6 +131,14 @@ pub struct CancelInvoice<'info>{
         bump
     )]
     pub invoice: Account<'info, Invoice>,
+
+    #[account(mut)]
+    pub mint: Account<'info, Mint>,
+
+    #[account(mut)]
+    pub invoice_token_account: Account<'info, TokenAccount>,
+
+    pub token_program: Program<'info, Token>,
 
     pub system_program: Program<'info, System>,
 
@@ -111,6 +163,16 @@ pub struct PayInvoice<'info>{
     )]
     pub invoice: Account<'info, Invoice>,
 
+    #[account(mut)]
+    pub mint: Account<'info, Mint>,
+
+    #[account(mut)]
+    pub payer_token_account: Account<'info, TokenAccount>,
+
+    #[account(mut)]
+    pub invoice_token_account: Account<'info, TokenAccount>,
+
+    pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
 
 }
@@ -131,9 +193,29 @@ pub struct CreateInvoice<'info>{
     )]
     pub invoice: Account<'info, Invoice>,
 
+    #[account(
+        init,
+        payer = payer,
+        seeds = [b"mint", payer.key().as_ref(), &invoice_id.to_le_bytes()],
+        bump,
+        mint::decimals = 0,
+        mint::authority = payer,
+        mint::freeze_authority = payer,
+    )]
+    pub mint: Account<'info, Mint>,
+
+    #[account(
+        init,
+        payer = payer,
+        associated_token::mint = mint,
+        associated_token::authority = payer,
+    )]
+    pub payer_token_account: Account<'info, TokenAccount>,
+
+    pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
-
-
+    pub rent: Sysvar<'info, Rent>,
 
 }
 
@@ -145,6 +227,7 @@ pub struct Invoice {
     pub payer: Pubkey,
     pub payee: Pubkey,
     pub due_date: i64,
+    pub mint: Pubkey,
     pub status: InvoiceStatus,      // 0 = pending, 1 = paid, 2 = cancelled
     pub bump: u8,
 }
